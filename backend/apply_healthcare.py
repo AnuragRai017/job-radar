@@ -9,6 +9,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from curl_cffi import requests as curl_requests
+
 from app.apply.greenhouse import (
     ApplyError,
     GreenhouseApplicator,
@@ -57,6 +59,37 @@ JOBS = [
 ]
 
 
+def fetch_fit_scores(api_base: str = "http://127.0.0.1:5200") -> dict[str, int]:
+    """Map apply_url -> fit_score for scored jobs, or {} when unavailable."""
+    scores: dict[str, int] = {}
+    base = api_base.rstrip("/")
+    page = 1
+    try:
+        while True:
+            response = curl_requests.get(
+                f"{base}/api/jobs",
+                params={"page": page, "page_size": 100, "sort": "fit"},
+                timeout=15,
+            )
+            if response.status_code >= 400:
+                break
+            payload = response.json()
+            items = payload.get("items") or []
+            for job in items:
+                url = str(job.get("apply_url") or "")
+                score = job.get("fit_score")
+                if url and isinstance(score, int):
+                    scores[url] = score
+            if len(items) < 100:
+                break
+            page += 1
+            if page > 50:
+                break
+    except Exception:
+        return scores
+    return scores
+
+
 def build_otp_provider() -> Callable[[datetime], str | None] | None:
     if not (settings.apply_imap_host and settings.apply_imap_user and settings.apply_imap_password):
         return None
@@ -103,9 +136,35 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="findjobsin.healthcare batch apply")
     parser.add_argument("--live", action="store_true", help="Submit applications")
     parser.add_argument("--only", default="", help="Comma-separated source keys to run")
+    parser.add_argument(
+        "--min-fit",
+        type=int,
+        default=60,
+        help="Minimum fit score to auto-apply (default: 60)",
+    )
     args = parser.parse_args()
 
     jobs = [j for j in JOBS if not args.only or j["key"] in {s.strip() for s in args.only.split(",")}]
+
+    fit_scores = fetch_fit_scores()
+    if args.min_fit > 0:
+        skipped = []
+        kept = []
+        for job in jobs:
+            score = fit_scores.get(job["apply_url"])
+            if score is None or score < args.min_fit:
+                skipped.append((job, score))
+                continue
+            job["fit_score"] = score
+            kept.append(job)
+        for job, score in skipped:
+            reason = "unscored" if score is None else f"fit {score}"
+            print(f"SKIP (needs fit >= {args.min_fit}): {job['company']} — {job['title']} [{reason}]")
+        jobs = kept
+    if not jobs:
+        print("No jobs left after the fit gate.")
+        return 0
+
     try:
         profile = load_profile()
         profile.validate(live=args.live)
@@ -127,6 +186,7 @@ def main() -> int:
                 profile=profile,
                 dry_run=not args.live,
                 otp_provider=otp_provider,
+                fit_score=job.get("fit_score"),
             )
         except UnmappedQuestion as exc:
             print(f"  NEEDS MANUAL: {exc}")

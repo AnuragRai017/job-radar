@@ -137,10 +137,33 @@ The same field is returned by `/api/jobs` and `/api/jobs/{id}` as `job_code`.
 
 > **Privacy:** the default `FIT_MODEL=gpt-oss:120b-cloud` forwards resume and job
 > text to `ollama.com`. Set `FIT_MODEL=mistral:7b-instruct` (or another installed
-> local tag) for fully local scoring; CPU-only hosts are much slower.
+> local tag) for fully local scoring; CPU-only hosts are much slower. With
+> `FIT_PROVIDER=openrouter`, resume and job text goes to `openrouter.ai` instead.
 
 Re-run scoring after a sweep, or set `FIT_SCORE_AFTER_SCRAPE=true` to score new
 jobs automatically after each scheduled sweep.
+
+### OpenRouter fit scoring (Decisions API)
+
+Set `OPENROUTER_API_KEY` and `FIT_PROVIDER=openrouter` to score with OpenRouter's
+Decisions API (`liquid/d1.2`) instead of Ollama. The API takes the resume and
+job text as `state` and answers one ordered-scale `score` question; the answer is
+mapped onto 0-100 and blended 75/25 with the heuristic score. A refusal, a
+missing answer, or a transport error keeps the heuristic score (fail closed), and
+the heuristic reasons/gaps stay attached. Set `FIT_PROVIDER=ollama` to return to
+the previous behaviour.
+
+> **Privacy:** `FIT_PROVIDER=openrouter` forwards resume and job text to
+> `openrouter.ai`.
+
+### LLM apply assist
+
+For jobs whose fit score clears `APPLY_LLM_MIN_FIT` (default 60), unmapped
+free-text screening questions can be drafted by `APPLY_LLM_MODEL`
+(`baidu/ernie-5.5-flash-preview:free`) using only facts from `data/applicant.json`.
+The model replies `UNKNOWN` when a question cannot be answered truthfully from
+the profile, in which case the run stops on that question as before. Selects,
+checkboxes, and mapped questions never go through the LLM.
 
 ## Greenhouse auto-apply (opt-in)
 
@@ -148,7 +171,7 @@ RoleRadar can submit Greenhouse applications end to end for a small, explicit
 allowlist. This is deliberately narrow:
 
 - **Sources:** `medallion` and `hubspot` (the only public, account-free ATS boards).
-- **Eligibility:** active jobs with `fit_score > 50`, up to **10 submissions/day**.
+- **Eligibility:** active jobs with `fit_score >= 60`, up to **10 submissions/day**.
 - **Truthful answers:** the profile drives work authorization, sponsorship, and
   custom questions; unmapped required questions stop the run instead of guessing.
 - **Audit trail:** every attempt writes `data/applications.json` and a screenshot
@@ -378,12 +401,18 @@ list. The ones that matter most:
 | `OLLAMA_MODEL` | `gpt-oss:120b-cloud` | Installed Ollama model tag for AI extraction |
 | `AI_FALLBACK_MAX_CALLS` | `10` | Per-run AI extraction budget |
 | `RESUME_PATH` | `/app/data/Anurag_Rai_Resume.docx` | Resume used for fit scoring |
+| `FIT_PROVIDER` | `ollama` | `openrouter` scores with the Decisions API instead |
+| `OPENROUTER_API_KEY` | _(empty)_ | OpenRouter key; required when `FIT_PROVIDER=openrouter` |
+| `FIT_DECISIONS_MODEL` | `liquid/d1.2` | Decisions-API model used for fit scoring |
 | `FIT_MODEL` | `gpt-oss:120b-cloud` | Ollama model used for fit scoring |
 | `FIT_MAX_JOBS` | `300` | Jobs sent to the fit model per run |
 | `FIT_MIN_HEURISTIC` | `30` | Minimum heuristic score before an LLM call |
 | `FIT_SCORE_AFTER_SCRAPE` | `false` | Score new jobs after each sweep |
 | `FIT_LLM_TIMEOUT_SECONDS` | `120` | Per-fit-call timeout |
 | `FIT_RUN_TIMEOUT_SECONDS` | `3600` | Overall fit-run time budget |
+| `APPLY_LLM_ENABLED` | `true` | Draft unmapped free-text answers with an LLM |
+| `APPLY_LLM_MODEL` | `baidu/ernie-5.5-flash-preview:free` | Free OpenRouter model for apply answers |
+| `APPLY_LLM_MIN_FIT` | `60` | Jobs below this fit score never use the LLM |
 
 The Docker stack derives `DATABASE_URL` from `POSTGRES_DB`, `POSTGRES_USER`, and
 `POSTGRES_PASSWORD`, so those three values in `.env` are the ones to change.

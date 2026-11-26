@@ -33,7 +33,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Greenhouse auto-apply runner")
     parser.add_argument("--live", action="store_true", help="Submit applications (default: dry run)")
     parser.add_argument("--limit", type=int, default=10, help="Max applications today")
-    parser.add_argument("--min-fit", type=int, default=51, help="Minimum fit score")
+    parser.add_argument(
+        "--min-fit",
+        type=int,
+        default=60,
+        help="Minimum fit score to auto-apply (default: 60)",
+    )
     parser.add_argument(
         "--sources",
         default="medallion,hubspot",
@@ -144,6 +149,7 @@ def main() -> int:
                 profile=profile,
                 dry_run=not args.live,
                 otp_provider=otp_provider,
+                fit_score=job.get("fit_score"),
             )
         except UnmappedQuestion as exc:
             entry.update(

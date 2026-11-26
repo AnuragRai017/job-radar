@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 
 from app.config import settings
 from app.database import session_scope
+from app.fit.openrouter import decisions_fit
 from app.fit.resume import ResumeProfile, load_resume
 from app.models import Job
 from app.utils import clean_text, utcnow
@@ -271,7 +272,12 @@ class FitScorer:
         resume_path: str | None = None,
     ) -> None:
         self.base_url = (base_url or settings.ollama_base_url).rstrip("/")
-        self.model = model or settings.fit_model
+        if model:
+            self.model = model
+        elif settings.fit_provider == "openrouter":
+            self.model = settings.fit_decisions_model
+        else:
+            self.model = settings.fit_model
         self.timeout = timeout if timeout is not None else settings.fit_llm_timeout_seconds
         self.num_ctx = num_ctx if num_ctx is not None else settings.fit_llm_num_ctx
         self.max_jobs = max_jobs if max_jobs is not None else settings.fit_max_jobs
@@ -294,6 +300,8 @@ class FitScorer:
 
     @property
     def available(self) -> bool:
+        if settings.fit_provider == "openrouter" and not settings.openrouter_api_key:
+            return False
         return (
             settings.fit_llm_enabled
             and self._calls < self.max_jobs
@@ -345,12 +353,18 @@ class FitScorer:
             self._save(heuristic_results)
             summary.heuristic_saved = len(heuristic_results)
 
+        if use_llm and settings.fit_provider == "openrouter" and not settings.openrouter_api_key:
+            logger.warning(
+                "FIT_PROVIDER=openrouter but OPENROUTER_API_KEY is empty; "
+                "keeping heuristic scores"
+            )
+
         candidates = [
             row
             for row in rows
             if (
                 force
-                or row.fit_method != "llm"
+                or row.fit_method not in {"llm", "decisions"}
                 or row.fit_resume_hash != profile.hash
                 or row.fit_score is None
             )
@@ -506,6 +520,8 @@ class FitScorer:
     ) -> FitAssessment | None:
         if not self.available:
             return None
+        if settings.fit_provider == "openrouter":
+            return await self._decisions_fit(job, profile, heuristic)
 
         user_prompt = (
             "<resume>\n"
@@ -544,6 +560,61 @@ class FitScorer:
             gaps=gaps,
             method="llm",
             model=self.model,
+            scored_at=utcnow(),
+            resume_hash=profile.hash,
+        )
+
+    async def _decisions_fit(
+        self,
+        job: Job,
+        profile: ResumeProfile,
+        heuristic: FitAssessment,
+    ) -> FitAssessment | None:
+        """Score one job with OpenRouter's Decisions API (liquid/d1.2)."""
+        if not self.available:
+            return None
+        self._calls += 1
+        started = time.monotonic()
+        model = settings.fit_decisions_model
+        raw = await decisions_fit(
+            resume_text=profile.prompt_text(),
+            job_text=(
+                f"Title: {job.title}\n"
+                f"Company: {job.company}\n"
+                f"Location: {job.location or 'Not listed'}\n"
+                f"Description:\n{(job.description_text or '')[: self.description_chars]}"
+            ),
+            model=model,
+            api_key=settings.openrouter_api_key,
+            base_url=settings.openrouter_base_url,
+            timeout=self.timeout,
+        )
+        if raw is None:
+            self._fail("OpenRouter decisions fit request failed")
+            return None
+
+        self._failures = 0
+        score = int(round(0.75 * raw + 0.25 * heuristic.score))
+        score = max(0, min(100, score))
+        logger.debug(
+            "Decisions fit call succeeded (model=%s, %.1fs, raw=%d)",
+            model,
+            time.monotonic() - started,
+            raw,
+        )
+        # Decisions models do not emit prose, so the grounded heuristic
+        # reasons and gaps stay attached to the score.
+        return FitAssessment(
+            job_id=job.id,
+            company=job.company,
+            title=job.title,
+            location=job.location or "",
+            score=score,
+            verdict=_verdict(score),
+            reasons=heuristic.reasons,
+            gaps=heuristic.gaps,
+            method="decisions",
+            model=model,
             scored_at=utcnow(),
             resume_hash=profile.hash,
         )

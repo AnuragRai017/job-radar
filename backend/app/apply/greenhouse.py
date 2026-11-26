@@ -8,6 +8,7 @@ from datetime import datetime
 
 from curl_cffi import requests as curl_requests
 
+from app.apply.llm_answers import draft_answer
 from app.apply.paths import SCREENSHOT_DIR, resolve_data_path
 from app.apply.profile import ApplicantProfile
 from app.utils import utcnow
@@ -74,6 +75,7 @@ class GreenhouseApplicator:
         profile: ApplicantProfile,
         dry_run: bool = True,
         otp_provider: Callable[[datetime], str | None] | None = None,
+        fit_score: int | None = None,
     ) -> ApplyOutcome:
         try:
             from playwright.sync_api import sync_playwright
@@ -99,7 +101,9 @@ class GreenhouseApplicator:
                 self._fill_core(page, profile)
 
                 for question in questions:
-                    self._fill_question(page, question, profile, company, title)
+                    self._fill_question(
+                        page, question, profile, company, title, fit_score
+                    )
 
                 page.wait_for_timeout(600)
                 # Some Greenhouse boards re-render after the resume upload or a
@@ -238,6 +242,7 @@ class GreenhouseApplicator:
         profile: ApplicantProfile,
         company: str,
         title: str,
+        fit_score: int | None = None,
     ) -> None:
         label = str(question.get("label") or "")
         required = bool(question.get("required"))
@@ -265,6 +270,16 @@ class GreenhouseApplicator:
                 continue
 
             answer = profile.answer(label, company=company, title=title)
+            if answer is None and field_type in {"input_text", "textarea"}:
+                # Free-text question the template cannot map: let the apply
+                # LLM draft a truthful answer for high-fit jobs only.
+                answer = draft_answer(
+                    label,
+                    profile=profile,
+                    company=company,
+                    title=title,
+                    fit_score=fit_score,
+                )
             if answer is None:
                 if required:
                     raise UnmappedQuestion(label)
