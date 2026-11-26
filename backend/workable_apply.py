@@ -124,27 +124,32 @@ def main() -> None:
 
         deadline = time.monotonic() + args.wait
         success = False
-        while time.monotonic() < deadline:
-            body = page.inner_text("body").lower()
-            if any(
-                marker in body
-                for marker in (
-                    "application submitted",
-                    "thank you for applying",
-                    "your application has been",
-                    "we received your application",
-                )
-            ):
-                success = True
-                break
-            if "verify you are human" not in body and "/apply" not in page.url:
-                success = True
-                break
-            page.wait_for_timeout(2_000)
+        closed = False
+        try:
+            while time.monotonic() < deadline:
+                body = page.inner_text("body").lower()
+                if any(
+                    marker in body
+                    for marker in (
+                        "application submitted",
+                        "thank you for applying",
+                        "your application has been",
+                        "we received your application",
+                    )
+                ):
+                    success = True
+                    break
+                if "verify you are human" not in body and "/apply" not in page.url:
+                    success = True
+                    break
+                page.wait_for_timeout(2_000)
+        except Exception as exc:  # noqa: BLE001 - window closed by the user
+            print("window closed:", type(exc).__name__)
+            closed = True
 
         final = OUT_DIR / f"workable-innovaccer-{stamp}-final.png"
-        page.screenshot(path=str(final), full_page=True)
-        print("URL:", page.url)
+        if not closed:
+            page.screenshot(path=str(final), full_page=True)
         print("SUCCESS:", success)
         print("final screenshot:", final)
         record(str(final), "submitted" if success else "failed", "" if success else "Turnstile not completed")
