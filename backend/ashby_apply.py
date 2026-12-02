@@ -21,7 +21,14 @@ LEDGER_PATH = ROOT / "data" / "applications.json"
 OUT_DIR = ROOT / "data" / "applications"
 
 
-def answer_yes_no(page, question_text: str, answer: str) -> str:
+def answer_yes_no(
+    page, question_text: str, answer: str, *, required: bool = True
+) -> str | None:
+    """Click ``answer`` for the yes/no question containing ``question_text``.
+
+    Returns None when the question is absent and ``required`` is False —
+    Ashby forms differ per posting (some have no office question at all).
+    """
     locator = page.locator(
         f"xpath=//button[normalize-space(text())='{answer}']"
         f"[ancestor::div[1][contains(normalize-space(.), '{question_text}')]]"
@@ -31,8 +38,42 @@ def answer_yes_no(page, question_text: str, answer: str) -> str:
             f"xpath=//*[contains(normalize-space(text()), '{question_text}')]"
             f"[following::button[normalize-space(text())='{answer}'][1]]"
         )
+    if locator.count() == 0:
+        if required:
+            raise RuntimeError(f"Required yes/no question not found: {question_text!r}")
+        return None
     locator.first.click(timeout=8_000)
     return f"{question_text[:40]} -> {answer}"
+
+
+def fill_labeled(page, label_text: str, value: str) -> bool:
+    """Fill the input tied to a label containing ``label_text``.
+
+    Ashby renders custom fields with generated UUID ids and ``type=text``, so
+    ``input[type=url]`` is not a reliable selector across postings.
+    """
+    try:
+        page.get_by_label(label_text, exact=False).first.fill(value, timeout=4_000)
+        return True
+    except Exception:  # noqa: BLE001 - fall through to htmlFor lookup
+        pass
+    field_id = page.evaluate(
+        """(needle) => {
+             const lab = Array.from(document.querySelectorAll('label'))
+               .find(l => (l.innerText || '').includes(needle));
+             return lab && lab.htmlFor ? lab.htmlFor : null;
+           }""",
+        label_text,
+    )
+    if not field_id:
+        return False
+    try:
+        page.locator(f"xpath=//input[@id={json.dumps(field_id)}]").fill(
+            value, timeout=4_000
+        )
+        return True
+    except Exception:  # noqa: BLE001 - label points at a non-text control
+        return False
 
 
 def choose_option(page, question_text: str, option_text: str) -> str | None:
@@ -147,10 +188,16 @@ def apply(
         page.set_input_files("#_systemfield_resume", str(resume))
         page.wait_for_timeout(2_500)
         answer_yes_no(page, "require sponsorship to work in the US", "Yes")
-        page.fill("input[type=url]", profile["linkedin"])
-        # Worded differently across postings ("...into the Mountain View office"
-        # vs "...into an office at minimum 3 days a week").
-        answer_yes_no(page, "comfortable coming into", office_answer)
+        if not fill_labeled(page, "LinkedIn URL", profile["linkedin"]):
+            # Older postings expose a plain <input type=url>.
+            page.fill("input[type=url]", profile["linkedin"])
+        # Present only on office-based postings, and worded differently across
+        # them ("...into the Mountain View office" vs "...into an office at
+        # minimum 3 days a week"); remote postings omit it entirely.
+        office = answer_yes_no(
+            page, "comfortable coming into", office_answer, required=False
+        )
+        print(f"office: {office or 'question not present'}", flush=True)
         if location_answer:
             chosen = choose_option(page, "preferred working location", location_answer)
             print(f"location: {chosen or 'question not present'}", flush=True)
@@ -162,6 +209,10 @@ def apply(
             page.get_by_label("Decline to self-identify", exact=True).last.check(
                 timeout=3_000
             )
+        with contextlib.suppress(Exception):
+            page.get_by_label(
+                "I decline to self-identify for protected veteran status", exact=True
+            ).check(timeout=3_000)
         print("Filled. Clicking Submit — solve the reCAPTCHA in the window.", flush=True)
 
         page.get_by_role("button", name="Submit Application").click(timeout=10_000)
