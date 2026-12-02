@@ -35,6 +35,27 @@ def answer_yes_no(page, question_text: str, answer: str) -> str:
     return f"{question_text[:40]} -> {answer}"
 
 
+def choose_option(page, question_text: str, option_text: str) -> str | None:
+    """Tick the label carrying ``option_text`` under the given question label.
+
+    Returns None when the posting has no such question (it is not on every
+    Ashby form), so callers can treat it as optional.
+    """
+    question = page.locator(
+        f"xpath=//*[contains(normalize-space(text()), '{question_text}')]"
+    )
+    if question.count() == 0:
+        return None
+    locator = page.locator(
+        f"xpath=(//*[contains(normalize-space(text()), '{question_text}')]"
+        f"/following::label[contains(normalize-space(.), '{option_text}')])[1]"
+    )
+    if locator.count() == 0:
+        locator = page.locator(f"xpath=//label[normalize-space(.)='{option_text}']")
+    locator.first.click(timeout=8_000)
+    return f"{question_text[:40]} -> {option_text}"
+
+
 def record(
     key: str,
     company: str,
@@ -88,6 +109,7 @@ def apply(
     title: str,
     captcha_wait: int,
     office_answer: str = "No",
+    location_answer: str = "",
 ) -> None:
     profile = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
@@ -126,7 +148,12 @@ def apply(
         page.wait_for_timeout(2_500)
         answer_yes_no(page, "require sponsorship to work in the US", "Yes")
         page.fill("input[type=url]", profile["linkedin"])
-        answer_yes_no(page, "comfortable coming into the", office_answer)
+        # Worded differently across postings ("...into the Mountain View office"
+        # vs "...into an office at minimum 3 days a week").
+        answer_yes_no(page, "comfortable coming into", office_answer)
+        if location_answer:
+            chosen = choose_option(page, "preferred working location", location_answer)
+            print(f"location: {chosen or 'question not present'}", flush=True)
         page.get_by_label("Other Job Boards", exact=False).check(timeout=4_000)
         # Voluntary EEOC: reproduce the applicant's own prior selections.
         with contextlib.suppress(Exception):
@@ -229,6 +256,11 @@ if __name__ == "__main__":
         "--office-answer", choices=("Yes", "No"), default="No", help="Mountain View 3 days/week"
     )
     parser.add_argument(
+        "--location-answer",
+        default="",
+        help="Preferred working location when the posting asks (e.g. 'Mountain View, CA')",
+    )
+    parser.add_argument(
         "--resume",
         default=r"C:\Users\anura\Downloads\Anurag Rai.pdf",
     )
@@ -240,4 +272,5 @@ if __name__ == "__main__":
         args.title,
         args.captcha_wait,
         args.office_answer,
+        args.location_answer,
     )
