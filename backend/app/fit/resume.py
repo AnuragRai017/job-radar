@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
 
-from app.config import settings
+from app.config import BASE_DIR, settings
 
 # Canonical skill names and the phrases that indicate them in a resume.
 SKILL_ALIASES: dict[str, tuple[str, ...]] = {
@@ -135,9 +135,15 @@ def _read_docx(path: Path) -> str:
 def read_resume_text(path: str | Path) -> str:
     resume_path = Path(path).expanduser()
     if not resume_path.exists():
-        raise FileNotFoundError(
-            f"Resume not found at {resume_path}. Set RESUME_PATH or pass --resume."
-        )
+        # RESUME_PATH is a Docker path (/app/data/...); fall back to the same
+        # file under the repo's data/ dir when running on the host.
+        alt = BASE_DIR.parent / "data" / Path(path).name
+        if alt.exists():
+            resume_path = alt
+        else:
+            raise FileNotFoundError(
+                f"Resume not found at {resume_path}. Set RESUME_PATH or pass --resume."
+            )
     suffix = resume_path.suffix.lower()
     if suffix == ".docx":
         text = _read_docx(resume_path)
