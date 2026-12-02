@@ -20,6 +20,13 @@ PROFILE_PATH = ROOT / "data" / "applicant.json"
 LEDGER_PATH = ROOT / "data" / "applications.json"
 OUT_DIR = ROOT / "data" / "applications"
 
+# The reCAPTCHA challenge only lives ~2 minutes; if it expires unsolved we
+# re-click Submit to reopen it rather than waiting out the whole budget with
+# a form that will never post. Measured against the live form: a re-click
+# reopens a closed challenge in ~6s.
+RECLICK_SECONDS = 25.0
+MAX_SUBMIT_CLICKS = 80
+
 
 def answer_yes_no(
     page, question_text: str, answer: str, *, required: bool = True
@@ -151,6 +158,7 @@ def apply(
     captcha_wait: int,
     office_answer: str = "No",
     location_answer: str = "",
+    headless: bool = False,
 ) -> None:
     profile = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
@@ -159,7 +167,7 @@ def apply(
     net_file = OUT_DIR / f"ashby-{stamp}-net.log"
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False, channel="chrome")
+        browser = p.chromium.launch(headless=headless, channel="chrome")
         page = browser.new_page(viewport={"width": 1366, "height": 1400})
 
         def on_response(response):
@@ -222,6 +230,7 @@ def apply(
         closed = False
         last_token = ""
         submit_clicks = 0
+        last_submit_click = time.monotonic()
 
         def token_value() -> str:
             try:
@@ -236,6 +245,42 @@ def apply(
                 return page.inner_text("body").lower()
             except Exception:  # noqa: BLE001 - mid-navigation
                 return ""
+
+        def challenge_open() -> bool:
+            """True only while the reCAPTCHA challenge is actually on screen.
+
+            The challenge iframe is always present in the DOM (hidden), so a
+            count/visibility-by-existence check is permanently true. Measured
+            against the live form: closed = visibility:hidden with a hidden
+            ancestor chain; open = visibility:visible and ~400x580.
+            """
+            try:
+                return bool(
+                    page.evaluate(
+                        """() => {
+                             const f = [...document.querySelectorAll('iframe')]
+                               .find(i => (i.title || '').includes('challenge'));
+                             if (!f) return false;
+                             const cs = getComputedStyle(f);
+                             if (cs.visibility !== 'visible' || cs.display === 'none') {
+                               return false;
+                             }
+                             const r = f.getBoundingClientRect();
+                             return r.width > 50 && r.height > 50;
+                           }"""
+                    )
+                )
+            except Exception:  # noqa: BLE001 - mid-navigation
+                return False
+
+        def click_submit(reason: str) -> None:
+            nonlocal submit_clicks, last_submit_click
+            submit = page.get_by_role("button", name="Submit Application")
+            if submit.count() and submit.first.is_visible():
+                submit.first.click(timeout=5_000)
+                submit_clicks += 1
+                last_submit_click = time.monotonic()
+                print(f"clicked Submit ({submit_clicks}) — {reason}", flush=True)
 
         try:
             while time.monotonic() < deadline:
@@ -252,17 +297,24 @@ def apply(
                 ) or any(post.startswith("2") for post in posts):
                     success = True
                     break
+                if submit_clicks >= MAX_SUBMIT_CLICKS:
+                    page.wait_for_timeout(2_000)
+                    continue
                 token = token_value()
-                if token and token != last_token and submit_clicks < 5:
-                    submit = page.get_by_role("button", name="Submit Application")
-                    if submit.count() and submit.first.is_visible():
-                        submit.first.click(timeout=5_000)
-                        last_token = token
-                        submit_clicks += 1
-                        print(
-                            f"captcha solved - clicked Submit ({submit_clicks})",
-                            flush=True,
-                        )
+                now = time.monotonic()
+                if token and token != last_token:
+                    # Fresh token from a solve: re-click to complete the POST.
+                    last_token = token
+                    click_submit("captcha solved")
+                elif (
+                    not token
+                    and not challenge_open()
+                    and now - last_submit_click >= RECLICK_SECONDS
+                ):
+                    # The challenge expired unsolved (it only lives ~2 minutes)
+                    # or never opened. Re-click Submit to bring it back —
+                    # otherwise the wait is dead and nothing will ever post.
+                    click_submit("no challenge on screen - re-triggering")
                 page.wait_for_timeout(2_000)
         except Exception as exc:  # noqa: BLE001 - only a closed window ends this
             closed = "closed" in str(exc).lower() or "TargetClosed" in type(exc).__name__
@@ -315,6 +367,11 @@ if __name__ == "__main__":
         "--resume",
         default=r"C:\Users\anura\Downloads\Anurag Rai.pdf",
     )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run without a window (for verifying fill/re-trigger logic)",
+    )
     args = parser.parse_args()
     apply(
         args.url,
@@ -324,4 +381,5 @@ if __name__ == "__main__":
         args.captcha_wait,
         args.office_answer,
         args.location_answer,
+        args.headless,
     )
