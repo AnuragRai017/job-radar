@@ -35,31 +35,50 @@ def answer_yes_no(page, question_text: str, answer: str) -> str:
     return f"{question_text[:40]} -> {answer}"
 
 
-def record(key: str, company: str, title: str, url: str, screenshot: str) -> None:
+def record(
+    key: str,
+    company: str,
+    title: str,
+    url: str,
+    screenshot: str,
+    status: str = "submitted",
+    error: str = "",
+) -> None:
     ledger = (
         json.loads(LEDGER_PATH.read_text(encoding="utf-8"))
         if LEDGER_PATH.exists()
         else {"applications": {}}
     )
     applications = ledger.setdefault("applications", {})
-    if applications.get(key, {}).get("status") == "submitted":
+    existing = applications.get(key, {})
+    if existing.get("status") == "submitted":
         return
     applications[key] = {
         "apply_url": url,
         "attempted_at": datetime.now(UTC).isoformat(),
-        "attempts": 1,
+        "attempts": int(existing.get("attempts") or 0) + 1,
         "company": company,
         "confirmation_url": "",
-        "error": "",
+        "error": error,
         "external_id": key.split(":")[-1],
         "job_id": None,
         "screenshot": screenshot,
         "source": "ashby",
-        "status": "submitted",
+        "status": status,
         "title": title,
         "origin": "findjobsin.healthcare",
     }
     LEDGER_PATH.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+
+
+def screenshot_safely(page, path: Path) -> bool:
+    """Capture the page; a timeout must never abort the run."""
+    try:
+        page.screenshot(path=str(path), full_page=True, timeout=10_000)
+        return True
+    except Exception as exc:  # noqa: BLE001 - fonts/animations can hang
+        print(f"screenshot failed: {type(exc).__name__}", flush=True)
+        return False
 
 
 def apply(
@@ -134,9 +153,15 @@ def apply(
             except Exception:  # noqa: BLE001 - mid-navigation
                 return ""
 
+        def body_text() -> str:
+            try:
+                return page.inner_text("body").lower()
+            except Exception:  # noqa: BLE001 - mid-navigation
+                return ""
+
         try:
             while time.monotonic() < deadline:
-                body = page.inner_text("body").lower()
+                body = body_text()
                 if any(
                     marker in body
                     for marker in (
@@ -161,9 +186,12 @@ def apply(
                             flush=True,
                         )
                 page.wait_for_timeout(2_000)
-        except Exception as exc:  # noqa: BLE001 - window closed by the user
-            print("window closed:", type(exc).__name__, flush=True)
-            closed = True
+        except Exception as exc:  # noqa: BLE001 - only a closed window ends this
+            closed = "closed" in str(exc).lower() or "TargetClosed" in type(exc).__name__
+            print(
+                f"wait loop ended: {type(exc).__name__} (closed={closed})",
+                flush=True,
+            )
 
         if net_file.exists():
             print("network:", net_file.read_text(encoding="utf-8"), flush=True)
@@ -175,18 +203,18 @@ def apply(
 
         shot = OUT_DIR / f"ashby-{stamp}-final.png"
         if not closed:
-            page.screenshot(path=str(shot), full_page=True)
+            screenshot_safely(page, shot)
         print("POSTS:", posts)
         print("SUCCESS:", success)
         print("screenshot:", shot)
+
+        key = f"commure:{url.rstrip('/').split('/')[-1]}"
         if success:
-            record(
-                f"commure:{url.rstrip('/').split('/')[-1]}",
-                company,
-                title,
-                url,
-                str(shot),
-            )
+            record(key, company, title, url, str(shot))
+        else:
+            error = "window closed" if closed else "reCAPTCHA not solved before timeout"
+            record(key, company, title, url, str(shot), status="failed", error=error)
+            print(f"NOT SUBMITTED: {error}", flush=True)
         with contextlib.suppress(Exception):
             browser.close()
 

@@ -89,6 +89,10 @@ def main() -> None:
         page = browser.new_page(viewport={"width": 1366, "height": 1200})
         page.goto(URL, wait_until="domcontentloaded", timeout=60_000)
         page.wait_for_timeout(3_000)
+        if "not_found" in page.url or "no longer available" in page.inner_text("body").lower():
+            print(f"Job posting closed: {page.url}")
+            browser.close()
+            return
         try:
             page.get_by_role("button", name="Accept all", exact=False).first.click(timeout=4_000)
             page.wait_for_timeout(800)

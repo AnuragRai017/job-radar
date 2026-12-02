@@ -47,7 +47,7 @@ def test_build_payload_asks_one_score_question() -> None:
     question = payload["questions"]["fit_score"]
     assert question["type"] == "score"
     assert question["criteria"] == list(FIT_CRITERIA)
-    assert len(FIT_CRITERIA) == 11
+    assert len(FIT_CRITERIA) == 10  # API allows at most 10 levels
 
 
 def test_parse_fit_score_maps_levels_to_hundred() -> None:
@@ -55,8 +55,8 @@ def test_parse_fit_score_maps_levels_to_hundred() -> None:
         return parse_fit_score({"answers": {"fit_score": {"type": "score", "score": raw}}})
 
     assert answer(0.0) == 0
-    assert answer(5.0) == 50
-    assert answer(10.0) == 100
+    assert answer(4.5) == 50
+    assert answer(9.0) == 100
     assert answer(12.5) == 100  # clamped
     assert answer(-3.0) == 0  # clamped
 
